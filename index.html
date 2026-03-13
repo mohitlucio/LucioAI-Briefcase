@@ -1002,21 +1002,24 @@ async function dlOne(id, dtype) {
 
 async function downloadAll() {
   const allDocs = [];
-  for (const [dtype, docs] of Object.entries(filtered)) for (const doc of docs) if (doc.pdf_url) allDocs.push(doc);
+  for (const [dtype, docs] of Object.entries(filtered))
+    for (const doc of docs) if (doc.pdf_url) allDocs.push({ pdf_url: doc.pdf_url, title: doc.title, type: dtype });
   if (!allDocs.length) { toast('No documents with PDFs to download', 'warn'); return; }
-  toast('Starting ' + allDocs.length + ' browser downloads…', 'ok');
-  // Stagger downloads so browser doesn't block them (one every 600ms)
-  let i = 0;
-  function next() {
-    if (i >= allDocs.length) return;
-    const doc = allDocs[i++];
-    const dtype = doc.type || 'RHP';
-    const safe = (doc.title || 'document').replace(/[<>:"/\\|?*\0]/g,'').substring(0, 100) + '.pdf';
-    const proxyUrl = API + '/api/proxy_pdf?url=' + enc(doc.pdf_url) + '&filename=' + enc(safe) + '&type=' + enc(dtype);
-    const a = document.createElement('a'); a.href = proxyUrl; a.download = safe; document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setTimeout(next, 600);
-  }
-  next();
+  toast('Building ZIP with ' + allDocs.length + ' files… please wait', 'info');
+  try {
+    const r = await fetch(API + '/api/download_zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ documents: allDocs })
+    });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || r.status); }
+    const blob = await r.blob();
+    const url  = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'Repositories.zip';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('ZIP downloaded — extract it to get Repositories/RHP/, Repositories/DRHP/ … folders', 'ok');
+  } catch(e) { toast('ZIP failed: ' + (e.message || 'error'), 'warn'); }
 }
 
 async function retryErrors() { toast('Use the ↓ download button on each row to retry', 'info'); }

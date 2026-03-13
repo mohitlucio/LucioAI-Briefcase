@@ -4690,6 +4690,79 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=_launch_all, args=(to_launch,), daemon=True).start()
             self._json({"status": "queued", "count": len(to_launch)})
 
+        # ── ZIP download — fetch all PDFs and package with folder structure ──────
+        elif path == '/api/download_zip':
+            import zipfile, io
+            documents = data.get('documents', [])
+            if not documents:
+                self._json({'error': 'No documents provided'}, 400); return
+
+            def _fetch_for_zip(doc):
+                """Fetch one PDF and return (zip_path, bytes) or None on failure."""
+                pdf_url = doc.get('pdf_url', '').strip()
+                dtype   = doc.get('type', 'MISC').upper()
+                title   = doc.get('title', 'document')
+                if not pdf_url:
+                    return None
+                safe = re.sub(r'[<>:"/\\|?*\0]', '', title).strip('. ')[:120]
+                if not safe:
+                    safe = 'document'
+                if not safe.lower().endswith('.pdf'):
+                    safe += '.pdf'
+                # Build subfolder name from SOURCES config → last component of folder path
+                folder_path = SOURCES.get(dtype, {}).get('folder', '')
+                subfolder   = os.path.basename(folder_path) if folder_path else dtype
+                zip_path    = f"Repositories/{subfolder}/{safe}"
+                ua  = BSE_UA if 'BSE' in dtype else SEBI_UA
+                try:
+                    req = urllib.request.Request(pdf_url, headers={
+                        'User-Agent': ua,
+                        'Accept': 'application/pdf,*/*',
+                        'Referer': _referer_for(pdf_url, dtype),
+                    })
+                    with urllib.request.urlopen(req, timeout=60, context=SSL_CTX) as resp:
+                        content = resp.read()
+                    if not content[:5].startswith(b'%PDF'):
+                        return None
+                    return (zip_path, content)
+                except Exception:
+                    return None
+
+            # Fetch all PDFs in parallel (cap at 20 workers to stay within RAM)
+            with ThreadPoolExecutor(max_workers=20) as pool:
+                results = list(pool.map(_fetch_for_zip, documents, timeout=300))
+
+            zip_buffer = io.BytesIO()
+            count = 0
+            with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+                # Track seen zip_paths to avoid duplicate filenames within a subfolder
+                seen_paths = {}
+                for res in results:
+                    if not res:
+                        continue
+                    zip_path, content = res
+                    # Deduplicate: if path already used, append counter
+                    if zip_path in seen_paths:
+                        seen_paths[zip_path] += 1
+                        base, ext = os.path.splitext(zip_path)
+                        zip_path = f"{base}_{seen_paths[zip_path]}{ext}"
+                    else:
+                        seen_paths[zip_path] = 0
+                    zf.writestr(zip_path, content)
+                    count += 1
+
+            if count == 0:
+                self._json({'error': 'No PDFs could be fetched'}, 502); return
+
+            zip_data = zip_buffer.getvalue()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/zip')
+            self.send_header('Content-Disposition', 'attachment; filename="Repositories.zip"')
+            self.send_header('Content-Length', str(len(zip_data)))
+            self.cors()
+            self.end_headers()
+            self.wfile.write(zip_data)
+
         # ── Manual download (save directly to correct repo folder) ─────────────
         elif path == '/api/manual_download':
             doc_id   = data.get('doc_id') or data.get('id', 'manual_' + str(int(time.time())))
