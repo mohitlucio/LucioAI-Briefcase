@@ -4781,11 +4781,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global _scrape_generation
-    PORT = 8765
+    # Support cloud platforms (Render, Railway, etc.) that inject PORT env var
+    PORT = int(os.environ.get('PORT', 8765))
+    # Bind to all interfaces on cloud; localhost only when running locally
+    HOST = '0.0.0.0' if os.environ.get('PORT') else 'localhost'
     y, m = ACTIVE_MONTH['year'], ACTIVE_MONTH['month']
     from_iso, to_iso, from_dd, to_dd = _month_range(y, m)
     print(f"\n{'='*75}")
-    print(f"  Lucio AI Briefcase  –  http://localhost:{PORT}")
+    print(f"  Lucio AI Briefcase  –  http://{HOST}:{PORT}")
     print(f"  Sources: {len(SOURCES)} total")
     print(f"  Active month: {y}-{m:02d} ({from_iso} to {to_iso})")
     print(f"{'='*75}\n")
@@ -4802,9 +4805,11 @@ def main():
     gen = _scrape_generation
     threading.Thread(target=_run_all_scrapers, args=(from_iso, to_iso, from_dd, to_dd, gen), daemon=True).start()
 
-    server = ThreadingHTTPServer(('localhost', PORT), Handler)
-    import subprocess
-    subprocess.Popen(['open', f'http://localhost:{PORT}'])
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    # Only auto-open browser when running locally (not on a cloud server)
+    if HOST == 'localhost':
+        import subprocess
+        subprocess.Popen(['open', f'http://localhost:{PORT}'])
     print("Server ready — Ctrl+C to stop\n")
     try:
         server.serve_forever()

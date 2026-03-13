@@ -587,7 +587,7 @@ const SRC = {
 };
 
 const ALL_KEYS = Object.keys(SRC);
-const API = 'http://localhost:8765';
+const API = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? 'http://localhost:8765' : '';
 const TOTAL_SOURCES = ALL_KEYS.length;
 
 // =================================================================
