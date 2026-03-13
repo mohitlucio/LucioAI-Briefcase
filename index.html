@@ -987,26 +987,45 @@ async function getPdf(id, pageUrl, dtype) {
 
 async function dlOne(id, dtype) {
   const doc = (unified[dtype] || []).find(d => d.id === id); if (!doc) return;
-  try { await apiPost('/api/download', { id: doc.id, pdf_url: doc.pdf_url, page_url: doc.page_url, title: doc.title, type: dtype }); toast('Downloading...', 'info'); startDlPoll(); applyFilters(); }
-  catch(e) { toast('Download failed', 'warn'); }
+  let pdfUrl = doc.pdf_url;
+  // Resolve SEBI PDF URL if not yet known
+  if (!pdfUrl && doc.page_url && doc.page_url.includes('sebi.gov.in')) {
+    try { const r = await apiFetch('/api/get_pdf_url?id=' + enc(id) + '&page_url=' + enc(doc.page_url) + '&type=' + dtype); pdfUrl = r.pdf_url; } catch(e) {}
+  }
+  if (!pdfUrl) { toast('PDF not found', 'warn'); return; }
+  // Use browser download via proxy (works on both local and cloud)
+  const safe = (doc.title || 'document').replace(/[<>:"/\\|?*\0]/g,'').substring(0, 100) + '.pdf';
+  const proxyUrl = API + '/api/proxy_pdf?url=' + enc(pdfUrl) + '&filename=' + enc(safe) + '&type=' + enc(dtype);
+  const a = document.createElement('a'); a.href = proxyUrl; a.download = safe; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  toast('Downloading to your browser…', 'info');
 }
 
 async function downloadAll() {
   const allDocs = [];
-  for (const [dtype, docs] of Object.entries(filtered)) for (const doc of docs) allDocs.push({ id: doc.id, pdf_url: doc.pdf_url, page_url: doc.page_url, title: doc.title, date: doc.date || '', type: dtype });
-  if (!allDocs.length) { toast('No documents to download', 'warn'); return; }
-  try { const r = await apiPost('/api/download_all', { documents: allDocs }); toast('Queued ' + r.count + ' downloads', 'ok'); openDlModal(); $('dlp-toggle').style.display = ''; startDlPoll(); applyFilters(); }
-  catch(e) { toast('Failed to queue downloads', 'warn'); }
+  for (const [dtype, docs] of Object.entries(filtered)) for (const doc of docs) if (doc.pdf_url) allDocs.push(doc);
+  if (!allDocs.length) { toast('No documents with PDFs to download', 'warn'); return; }
+  toast('Starting ' + allDocs.length + ' browser downloads…', 'ok');
+  // Stagger downloads so browser doesn't block them (one every 600ms)
+  let i = 0;
+  function next() {
+    if (i >= allDocs.length) return;
+    const doc = allDocs[i++];
+    const dtype = doc.type || 'RHP';
+    const safe = (doc.title || 'document').replace(/[<>:"/\\|?*\0]/g,'').substring(0, 100) + '.pdf';
+    const proxyUrl = API + '/api/proxy_pdf?url=' + enc(doc.pdf_url) + '&filename=' + enc(safe) + '&type=' + enc(dtype);
+    const a = document.createElement('a'); a.href = proxyUrl; a.download = safe; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(next, 600);
+  }
+  next();
 }
 
-async function retryErrors() { try { const r = await apiPost('/api/retry_errors', {}); toast('Retrying ' + r.count + ' failed downloads', 'warn'); startDlPoll(); applyFilters(); } catch(e) {} }
+async function retryErrors() { toast('Use the ↓ download button on each row to retry', 'info'); }
 async function retryOne(id, dtype) {
-  try {
-    // Use the targeted retry endpoint so citation metadata is preserved
-    await apiPost('/api/retry_errors', { doc_id: id });
-    toast('Retrying download…', 'info');
-    startDlPoll(); applyFilters();
-  } catch(e) {}
+  const d = dlProg[id] || {}; if (!d.pdf_url) { toast('No PDF URL to retry', 'warn'); return; }
+  const safe = (d.title || id).replace(/[<>:"/\\|?*\0]/g,'').substring(0, 100) + '.pdf';
+  const proxyUrl = API + '/api/proxy_pdf?url=' + enc(d.pdf_url) + '&filename=' + enc(safe) + '&type=' + enc(dtype);
+  const a = document.createElement('a'); a.href = proxyUrl; a.download = safe; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  toast('Retrying download…', 'info');
 }
 
 function startDlPoll() { if (!dlTimer) dlTimer = setInterval(pollDl, 1500); }
@@ -1128,23 +1147,12 @@ function switchDlTab(tab) {
 
 async function manualDownload(docId, dtype) {
   const d = dlProg[docId]; if (!d) return;
-  const safe = 'mdb_' + docId.replace(/[^a-z0-9]/gi, '_');
-  const btn  = $(safe);
   if (!d.pdf_url) { toast('No PDF URL available — use "↗ Open PDF" or "🔗 Source" to download manually', 'warn'); return; }
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Saving…'; }
-  try {
-    const r = await apiPost('/api/manual_download', {
-      doc_id: docId, pdf_url: d.pdf_url || '', title: d.title || d.filename || docId,
-      type: dtype, page_url: d.page_url || '', date: d.date || ''
-    });
-    if (r.status === 'error') throw new Error(r.error || 'Backend error');
-    toast('Queued for download → Repositories/' + (SRC[dtype]?.label || dtype) + '/', 'ok');
-    if (btn) { btn.textContent = '⟳ Queued'; btn.classList.add('saved'); }
-    startDlPoll();
-  } catch(e) {
-    toast('Failed to queue: ' + (e.message || 'unknown error'), 'warn');
-    if (btn) { btn.disabled = false; btn.textContent = '💾 Save to Repo'; }
-  }
+  // Browser download via proxy
+  const safe = (d.title || d.filename || docId).replace(/[<>:"/\\|?*\0]/g,'').substring(0, 100) + '.pdf';
+  const proxyUrl = API + '/api/proxy_pdf?url=' + enc(d.pdf_url) + '&filename=' + enc(safe) + '&type=' + enc(dtype);
+  const a = document.createElement('a'); a.href = proxyUrl; a.download = safe; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  toast('Downloading to your browser…', 'info');
 }
 
 // =================================================================

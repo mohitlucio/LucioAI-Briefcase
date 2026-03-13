@@ -4376,6 +4376,41 @@ class Handler(BaseHTTPRequestHandler):
                     d["pdf_url"] = url; break
             self._json({"pdf_url": url} if url else {"error": "Not found"})
 
+        elif path == '/api/proxy_pdf':
+            # Stream a remote PDF directly to the browser as a file download.
+            # Usage: GET /api/proxy_pdf?url=<encoded_pdf_url>&filename=<name.pdf>
+            pdf_url  = qs.get('url',      [None])[0]
+            filename = qs.get('filename', ['document.pdf'])[0]
+            doc_type = qs.get('type',     [''])[0].upper()
+            if not pdf_url:
+                self.send_response(400); self.end_headers(); return
+            # Sanitise filename
+            safe_fn = re.sub(r'[<>:"/\\|?*\0]', '', filename).strip('. ') or 'document.pdf'
+            if not safe_fn.lower().endswith('.pdf'):
+                safe_fn += '.pdf'
+            try:
+                ua = BSE_UA if 'BSE' in doc_type else SEBI_UA
+                req = urllib.request.Request(pdf_url, headers={
+                    'User-Agent': ua,
+                    'Accept': 'application/pdf,*/*',
+                    'Referer': _referer_for(pdf_url, doc_type),
+                })
+                with urllib.request.urlopen(req, timeout=60, context=SSL_CTX) as resp:
+                    content = resp.read()
+                # Validate it's actually a PDF
+                if not content[:5].startswith(b'%PDF'):
+                    self._json({'error': 'Remote server did not return a PDF'}, 502)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/pdf')
+                self.send_header('Content-Disposition', f'attachment; filename="{safe_fn}"')
+                self.send_header('Content-Length', str(len(content)))
+                self.cors()
+                self.end_headers()
+                self.wfile.write(content)
+            except Exception as e:
+                self._json({'error': str(e)}, 502)
+
         elif path == '/api/audit':
             # Parallel HTTP HEAD verification of every cached PDF URL.
             # Returns per-source: total, ok, no_pdf, fail, failed_docs list.
